@@ -17,6 +17,13 @@ from ..generation.generator import MonsterGenerator
 from ..generation.hybrid import MonsterHybridizer
 from ..generation.mutation import MonsterMutator
 
+
+from pydantic import BaseModel
+
+class MonsterFilterResult(BaseModel):
+    matching_monster_ids: List[str]  # or List[int] depending on your data
+    reasoning: str
+        
 from openai import OpenAI
 client = OpenAI()
 
@@ -47,10 +54,13 @@ class MonsterverseAPI:
         """Return similar monsters based on an uploaded image."""
         return self.search.search_image(image_bytes, top_k=top_k)
 
+
+
+    
     def ask(
         self,
         question: str,
-        top_k: int = 3,
+        num_monsters: int = 3,
     ) -> Dict[str, List[MonsterEntry]]:
         """Answer a question via a lightweight RAG-style lookup."""
         if not question:
@@ -66,23 +76,43 @@ class MonsterverseAPI:
         # Step 3: ask the LLM to filter and reason
         prompt = f"""
         You are a D&D monster expert.
-        Here are some monster entries:\n\n{context_text}
 
-        The user asked: "{question}"
+        Here are some monster entries:
+        {context_text}
 
-        Based on the data above, select which monsters best fit the query
-        and explain your reasoning briefly.
-        Be strict about numerical constraints (e.g., challenge rating > 5).
+        The user asked for: "{question}"
+
+        Your task:
+        1. Decide which monsters best fit the user's request.
+        2. Be strict about numerical constraints (CR, HP, AC, etc).
+        3. If nothing fits, return an empty list and explain that you couldn't find any.
+        4. Pick at most {num_monsters} monsters that best match the criteria.
+
+        Return your answer in this JSON format only:
+
+        {{
+        "matching_monster_ids": [/* array of monster IDs that match */],
+        "reasoning": "short explanation of why those IDs were chosen"
+        }}
         """
 
-        response = client.chat.completions.create(
+        response = client.beta.chat.completions.parse(
             model="gpt-4o-mini",
             messages=[{"role": "user", "content": prompt}],
+            response_format=MonsterFilterResult,
         )
 
+        result: MonsterFilterResult = response.choices[0].message.parsed
+
+        matching_ids = result.matching_monster_ids  # <-- just the IDs
+        reasoning = result.reasoning                # <-- reasoning as a separate string
+
+        print("IDs:", matching_ids)
+        print("Reasoning:", reasoning)
+
         return {
-            "answer": response.choices[0].message.content,
-            "context": context_entries,
+            "answer": reasoning,
+            "context": matching_ids,
         }
         
 
