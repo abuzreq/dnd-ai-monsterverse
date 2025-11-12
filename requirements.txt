@@ -1,0 +1,25 @@
+# Requires Python 3.11+
+requests>=2.31
+beautifulsoup4>=4.12
+pandas>=2.0
+python-dotenv>=1.0
+tqdm>=4.65
+huggingface-hub>=0.18
+transformers>=4.40
+sentence-transformers>=2.6.1
+diffusers>=0.24
+accelerate>=1.11.0
+opencv-python>=4.9
+Pillow>=10.0
+chromadb>=0.4
+openai>=1.7
+open-clip-torch>=3.2.0
+langchain>=0.2
+umap-learn>=0.5
+plotly>=5.15
+streamlit>=1.30
+gradio>=4.30
+fastapi>=0.110
+uvicorn>=0.23
+pydantic>=2.5
+python-multipart>=0.0.6
