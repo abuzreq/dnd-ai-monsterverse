@@ -32,7 +32,8 @@ class MonsterIngestor:
     def ingest(self) -> List[MonsterEntry]:
         """Run ingestion for every monster name provided."""
         ingested: List[MonsterEntry] = []
-        for raw_name in self.options.names:
+        total = len(self.options.names)
+        for i, raw_name in enumerate(self.options.names):
             name = raw_name.strip()
             if not name:
                 continue

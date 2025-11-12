@@ -3,8 +3,8 @@
 import sys
 from argparse import ArgumentParser
 from pathlib import Path
-from typing import List
-
+from typing import List, Tuple
+import csv
 # Ensure the repository root (containing monsterverse/) is discoverable when running the script directly.
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -451,7 +451,33 @@ def _read_names_from_file(path: Path) -> List[str]:
     lines = path.read_text().splitlines()
     return [line.strip() for line in lines if line.strip() and not line.strip().startswith("#")]
 
+def _read_slugs_from_csv(path: Path) -> List[Tuple[str, str]]:
+    """
+    Reads a CSV file and returns a list of tuples: (url, slug),
+    where 'slug' is the value after '?vo=' in the URL.
+    """
+    if not path.exists():
+        raise FileNotFoundError(f"{path} does not exist.")
 
+    slugs = []
+
+    with path.open(newline='', encoding='utf-8') as csvfile:
+        reader = csv.DictReader(csvfile)
+        if 'url' not in reader.fieldnames:
+            raise ValueError("CSV file must contain a 'url' column.")
+
+        for row in reader:
+            url = row.get('url', '').strip()
+            if not url:
+                continue
+            # Extract what comes after '?vo='
+            slug = ""
+            if "?vo=" in url:
+                slug = url.split("?vo=", 1)[1].strip()
+            slugs.append(slug)
+
+    return slugs
+    
 def main() -> None:
     """Entrypoint that orchestrates scraping and preprocessing."""
     parser = ArgumentParser(description="Ingest monster entries and persist them to disk.")
@@ -483,7 +509,7 @@ def main() -> None:
     if args.names:
         monster_names.extend([name.strip() for name in args.names.split(",") if name.strip()])
     if args.file:
-        monster_names.extend(_read_names_from_file(args.file))
+        monster_names.extend(_read_slugs_from_csv(args.file))
     if not monster_names:
         print("No names provided; using the curated sample list.")
         monster_names = ALL_MONSTERS

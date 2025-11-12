@@ -1,14 +1,19 @@
-"""Development server stub for Monsterverse APIs."""
+"""Launch the Monsterverse Gradio interface."""
 
-from monsterverse.interface.api import MonsterverseAPI
+from __future__ import annotations
+from pathlib import Path
+import sys
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+    
+from monsterverse.interface.gradio_ui import launch
 
 
 def main() -> None:
-    """Start the API service (placeholder)."""
-    api = MonsterverseAPI()
-    print("Monsterverse API skeleton ready.")
-    print("Mount /query_text, /generate_monster, etc., via FastAPI/Streamlit.")
-    # TODO: wire API methods to a web framework and serve the visualization payloads
+    """Start the Gradio-based Monsterverse UI."""
+    launch()
 
 
 if __name__ == "__main__":

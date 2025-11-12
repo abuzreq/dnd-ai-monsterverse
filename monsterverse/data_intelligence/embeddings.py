@@ -17,13 +17,14 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Union
 from PIL import Image
 import logging
+import json
 
 from chromadb import PersistentClient
 from chromadb.config import Settings
 from chromadb.utils.embedding_functions.open_clip_embedding_function import (
     OpenCLIPEmbeddingFunction,
 )
-
+from chromadb.utils.data_loaders import ImageLoader
 
 import numpy as np
 
@@ -116,7 +117,7 @@ class MonsterVectorDB:
 
     client: PersistentClient = field(init=False)
     collection: Any = field(init=False)
-
+        
     def __post_init__(self) -> None:
         persist_path = Path(self.persist_dir).resolve()
         persist_path.mkdir(parents=True, exist_ok=True)
@@ -128,14 +129,14 @@ class MonsterVectorDB:
             name=self.collection_name,
             metadata={"description": "D&D monster multimodal embeddings"},
             embedding_function=OpenCLIPEmbeddingFunction(),
-            
+            data_loader=ImageLoader()
         )
 
     # -------- Ingestion (no manual embeddings) --------
     # Sources:
     # https://dev.to/sreeni5018/enhancing-ai-chatbots-with-multimodal-capabilities-using-chromadb-and-openai-clip-1534
     # https://docs.trychroma.com/docs/embeddings/multimodal
-    def add_entries(self, monsters: Sequence[MonsterEntry]) -> None:
+    def add_entries2(self, monsters: Sequence[MonsterEntry]) -> None:
         ids: List[str] = []
         documents: List[str] = []
         metadatas: List[Dict[str, Any]] = []
@@ -146,19 +147,113 @@ class MonsterVectorDB:
             path = Path(m.image_url)
             # We only index images that exist locally as file paths
             if path.is_file():
-                ids.append(f"image::{m.id}")
+                ids.append(m.id)
                 documents.append(path.as_posix())  # image file path string
                 metadatas.append(
                     {
                         "name": m.name,
-                        "caption": build_dense_text_payload(m),   
+                       #"caption": build_dense_text_payload(m),   
                         "source_url": m.source_url,
                         "image_path": path.as_posix(),
+                        **{str(k): str(v) for k, v in m.items()}
                     }
                 )
-
+        print(metadatas)
+    
+        
         if ids:
             self.collection.add(ids=ids, documents=documents, metadatas=metadatas)
+            
+    def add_entries(self, monsters: Sequence[MonsterEntry]) -> None:
+        ids: List[str] = []
+        uris: List[str] = []
+        metadatas: List[Dict[str, Any]] = []
+        documents: List[str] = []
+        
+        for m in monsters:
+            if not m.image_url:
+                continue
+            path = Path(m.image_url)
+            # We only index images that exist locally as file paths
+            if path.is_file():
+                ids.append(m.id)
+                uris.append(path.as_posix())  # image file path string
+                documents.append(build_dense_text_payload(m)) 
+                metadatas.append(
+                    {
+                        "name": m.name,
+                       #"caption": build_dense_text_payload(m),   
+                        "source_url": m.source_url,
+                        "image_path": path.as_posix(),
+                       # **{str(k): str(v) for k, v in m.items()}
+                    }
+                )
+        print(metadatas)
+
+        if ids:
+            self.collection.add(ids=ids, uris=uris, metadatas=metadatas)     
+            self.collection.add(ids=ids, documents=documents, metadatas=metadatas)  
+
+
+    def monster_to_structured_text(monster: dict) -> str:
+        """Convert a monster dict (like from your dataset) into a structured natural-language summary
+        that can be embedded for semantic + numeric-aware search."""
+        
+        name = monster.get("name", "Unknown")
+        desc = (monster.get("description") or "").replace("\n", " ").strip()
+        
+        stats = monster.get("stats", {})
+        abilities = monster.get("ability_scores", {})
+        traits = monster.get("traits", [])
+        actions = monster.get("actions", [])
+
+        # --- Core stats
+        cr = stats.get("challenge", "Unknown")
+        cr_xp = stats.get("challenge_xp", "Unknown")
+        armor = stats.get("armor_class", "Unknown")
+        hp = stats.get("hit_points", "Unknown")
+        hp_roll = stats.get("hit_points_roll", "")
+        speed = stats.get("speed_detail") or stats.get("speed", "Unknown")
+        alignment = stats.get("alignment", "Unknown")
+        size = stats.get("size", "Unknown")
+        mtype = stats.get("type", "Unknown")
+
+        # --- Ability scores
+        ability_text = ", ".join(
+            f"{k} {v} ({monster.get('ability_modifiers', {}).get(k, 0):+d})"
+            for k, v in abilities.items()
+        )
+
+        # --- Skills and senses
+        skills_text = ", ".join(
+            f"{k} +{v}" for k, v in (stats.get("skills") or {}).items()
+        ) or "None"
+        senses_text = ", ".join(
+            f"{k}: {v}" for k, v in (stats.get("senses") or {}).items()
+        ) or "None"
+
+        # --- Traits and actions
+        traits_text = " | ".join(
+            f"{t['name']}: {t['desc']}" for t in traits
+        ) or "None"
+        actions_text = " | ".join(
+            f"{a['name']}: {a['desc']}" for a in actions
+        ) or "None"
+
+        # --- Combine into one descriptive text
+        structured = (
+            f"Name: {name}. "
+            f"Type: {mtype}, Size: {size}, Alignment: {alignment}. "
+            f"Armor Class: {armor}, Hit Points: {hp} ({hp_roll}), Speed: {speed}. "
+            f"Challenge Rating: {cr} (XP {cr_xp}). "
+            f"Ability Scores: {ability_text}. "
+            f"Skills: {skills_text}. Senses: {senses_text}. "
+            f"Traits: {traits_text}. Actions: {actions_text}. "
+            f"Description: {desc}"
+        )
+
+        return structured
+
 
     # -------- Query (multimodal) --------
 
@@ -168,7 +263,7 @@ class MonsterVectorDB:
             query_texts=[query],
             n_results=n_results,
         )
-        return self._format_results(results, data_type="image")
+        return self._format_results(results)
 
     def query_text_to_text(self, query: str, n_results: int = 5) -> List[Dict[str, Any]]:
         """Text query, retrieve text (captions/descriptions)."""
@@ -176,26 +271,25 @@ class MonsterVectorDB:
             query_texts=[query],
             n_results=n_results,
         )
-        return self._format_results(results, data_type="text")
+        return self._format_results(results)
 
-    def query_image_to_images(self, image_path: Union[str, Path], n_results: int = 5) -> List[Dict[str, Any]]:
+    def query_image_to_images(self, query_image: np.ndarray, n_results: int = 5) -> List[Dict[str, Any]]:
         """Image query via file path string, retrieve images."""
-        query_image = np.array(Image.open(image_path))
+
         results = self.collection.query(
             query_images=[query_image],
             n_results=n_results,
         )
-        return self._format_results(results, data_type="image")
+        return self._format_results(results)
 
-    def query_image_to_text(self, image_path: Union[str, Path], n_results: int = 5) -> List[Dict[str, Any]]:
+    def query_image_to_text(self, query_image: np.ndarray, n_results: int = 5) -> List[Dict[str, Any]]:
         """Image query via file path string, retrieve text."""
-        query_image = np.array(Image.open(image_path))
 
         results = self.collection.query(
             query_images=[query_image],
             n_results=n_results,
         )
-        return self._format_results(results, data_type="text")
+        return self._format_results(results)
 
     # -------- Utilities --------
     def _format_results(self, results: Dict[str, Any], data_type: str = "raw") -> List[Any]:

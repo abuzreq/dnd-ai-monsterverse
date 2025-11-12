@@ -40,3 +40,17 @@ python scripts/ingest_data.py --file seeds.txt --output data/custom-monsters.jso
 ```
 
 The script can also read newline-separated names from a file, respects `--strict` to fail fast, and defaults to a curated sample list when no input is provided.
+
+## Gradio interface
+
+Once you have populated the dataset and built embeddings, launch the interactive explorer:
+
+```bash
+python scripts/start_api.py
+```
+
+The UI exposes:
+
+- **Text search** → Calls `MonsterverseAPI.query_text`.
+- **Image search** → Sends uploaded art through `MonsterverseAPI.query_image`.
+- **Ask** → Uses `MonsterverseAPI.ask` to assemble a lightweight RAG answer with contextual cards.
