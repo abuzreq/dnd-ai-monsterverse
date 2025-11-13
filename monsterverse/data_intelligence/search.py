@@ -6,10 +6,12 @@ import json
 import logging
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
+from io import BytesIO
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional, Union
 
 import numpy as np
+from PIL import Image
 
 from ..config import DATA_DIR
 from .dataset import MonsterDataset, MonsterEntry
@@ -55,10 +57,17 @@ class VectorSearch:
             entries = self._merge_unique(entries, fallback, top_k)
         return entries
 
-    def search_image(self, image_bytes: np.ndarray, top_k: int = 5) -> List[MonsterEntry]:
+    def search_image(self, image_bytes: Union[np.ndarray, bytes], top_k: int = 5) -> List[MonsterEntry]:
         """Search using an uploaded image."""
         if image_bytes is None:
             return []
+        if isinstance(image_bytes, bytes):
+            try:
+                image = Image.open(BytesIO(image_bytes)).convert("RGB")
+                image_bytes = np.array(image)
+            except Exception as exc:
+                LOGGER.warning("Failed to decode image bytes: %s", exc)
+                return []
         matches: List[Dict] = []
         try:
             matches = self.vector_db.query_image_to_text(

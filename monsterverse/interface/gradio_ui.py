@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import numpy as np
+
 import gradio as gr
 
 from .api import MonsterverseAPI
@@ -51,16 +53,18 @@ def build_interface(api: MonsterverseAPI | None = None) -> gr.Blocks:
             return []
         return _entries_to_gallery(api.query_image(image_bytes, top_k=top_k))
 
-    def handle_question(question: str, num_monsters: int):
-        response = api.ask(question, num_monsters=num_monsters)
+    def handle_question(question: str, image_bytes: np.ndarray, top_k: int):
+        response = api.ask(question, top_k=top_k, image_bytes=image_bytes)
         context_entries: list[MonsterEntry | dict] = []
         for item in response.get("context", []):
             if isinstance(item, MonsterEntry):
                 context_entries.append(item)
-            else:
-                monster_id = item
+            elif isinstance(item, dict):
+                monster_id = item.get("id")
                 context_entries.append(api.search.get_entry(monster_id) or item)
-        return "Reasoning: " + response.get("answer", ""), _entries_to_gallery(context_entries)
+            else:
+                context_entries.append(item)
+        return "Reasoning:\n" + response.get("answer", ""), _entries_to_gallery(context_entries)
 
     with gr.Blocks(title="Monsterverse Explorer", fill_height=True) as demo:
         gr.Markdown(
@@ -69,14 +73,14 @@ def build_interface(api: MonsterverseAPI | None = None) -> gr.Blocks:
         )
         with gr.Tab("Ask"):
             question_box = gr.Textbox(label="Criteria", placeholder="Which fiends resist fire damage?")
-            ask_topk = gr.Slider(1, 10, value=3, step=1, label="Num. of Monsters")
+            image_input = gr.Image(type="numpy", label="Optional reference image")
+            ask_topk = gr.Slider(1, 10, value=3, step=1, label="Top K")
             ask_button = gr.Button("Ask Monsterverse")
             answer_box = gr.Markdown()
-            
             context_md = gr.Gallery(label="Results", columns=5, height=520, object_fit="contain")
             ask_button.click(
                 handle_question,
-                inputs=[question_box, ask_topk],
+                inputs=[question_box, image_input, ask_topk],
                 outputs=[answer_box, context_md],
             )
         with gr.Tab("Text Search"):

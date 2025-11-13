@@ -61,6 +61,7 @@ class MonsterverseAPI:
         self,
         question: str,
         num_monsters: int = 3,
+        image_bytes: Optional[np.ndarray] = None,
     ) -> Dict[str, List[MonsterEntry]]:
         """Answer a question via a lightweight RAG-style lookup."""
         if not question:
