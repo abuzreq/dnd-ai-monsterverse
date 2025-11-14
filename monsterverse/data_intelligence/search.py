@@ -6,12 +6,10 @@ import json
 import logging
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
-from io import BytesIO
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Union
+from typing import Dict, Iterable, List, Optional
 
 import numpy as np
-from PIL import Image
 
 from ..config import DATA_DIR
 from .dataset import MonsterDataset, MonsterEntry
@@ -57,24 +55,18 @@ class VectorSearch:
             entries = self._merge_unique(entries, fallback, top_k)
         return entries
 
-    def search_image(self, image_bytes: Union[np.ndarray, bytes], top_k: int = 5) -> List[MonsterEntry]:
+    def search_image(self, image_bytes: np.ndarray, top_k: int = 5) -> List[MonsterEntry]:
         """Search using an uploaded image."""
+        print("search_image called with", image_bytes is None)
         if image_bytes is None:
             return []
-        if isinstance(image_bytes, bytes):
-            try:
-                image = Image.open(BytesIO(image_bytes)).convert("RGB")
-                image_bytes = np.array(image)
-            except Exception as exc:
-                LOGGER.warning("Failed to decode image bytes: %s", exc)
-                return []
         matches: List[Dict] = []
         try:
             matches = self.vector_db.query_image_to_text(
                 image_bytes,
                 n_results=top_k,
             )
-            print("matches", matches)
+
         except Exception as exc:  # pragma: no cover - defensive logging
             LOGGER.warning("Vector image search failed: %s", exc)
         return self._entries_from_matches(matches)
@@ -85,17 +77,110 @@ class VectorSearch:
         image_bytes: Optional[np.ndarray] = None,
         top_k: int = 5,
     ) -> List[MonsterEntry]:
-        """Blend text and image similarity signals."""
-        results: List[MonsterEntry] = []
+        """
+        Hybrid search combining text similarity and image similarity.
+        Strategy:
+            1. Run text search if text_query is provided.
+            2. Run image search if image_bytes is provided.
+            3. If both are provided:
+                - prioritize intersection
+                - then fill remaining slots with best text, then best images
+            4. Deduplicate and preserve rank ordering
+            5. Return top_k results max
+        """
+
+        # -----------------------------
+        # 1. Run searches
+        # -----------------------------
+        text_results: List[MonsterEntry] = []
+        img_results: List[MonsterEntry] = []
+
         if text_query:
-            results.extend(self.search_text(text_query, top_k))
-        if image_bytes:
-            results = self._merge_unique(
-                results,
-                self.search_image(image_bytes, top_k),
-                top_k,
-            )
-        return results[:top_k]
+            try:
+                text_results = self.search_text(text_query, top_k)
+            except Exception as e:
+                print(f"[WARN] text search failed: {e}")
+
+        if image_bytes is not None:
+            try:
+                img_results = self.search_image(image_bytes, top_k)
+            except Exception as e:
+                print(f"[WARN] image search failed: {e}")
+
+        # Convert lists to ID-indexed maps (faster lookup)
+        text_by_id = {m.id: m for m in text_results}
+        img_by_id = {m.id: m for m in img_results}
+
+        # -----------------------------
+        # 2. If only one modality, return that
+        # -----------------------------
+        if text_results and not img_results:
+            return text_results[:top_k]
+
+        if img_results and not text_results:
+            return img_results[:top_k]
+
+        if not text_results and not img_results:
+            return []  # no signal at all
+
+        # -----------------------------
+        # 3. Compute intersection
+        # -----------------------------
+        img_ids = set(img_by_id.keys())
+        intersection = [m for m in text_results if m.id in img_ids]
+
+        # -----------------------------
+        # 4. Build blended ranked results
+        # -----------------------------
+        blended: List[MonsterEntry] = []
+
+        # Step 1: intersection first (best of both signals)
+        blended.extend(intersection)
+
+        # Step 2: fill remainder with text-first preference
+        if len(blended) < top_k:
+            for m in text_results:
+                if m.id not in {x.id for x in blended}:
+                    blended.append(m)
+                    if len(blended) >= top_k:
+                        break
+
+        # Step 3: then fill gaps with image results
+        if len(blended) < top_k:
+            for m in img_results:
+                if m.id not in {x.id for x in blended}:
+                    blended.append(m)
+                    if len(blended) >= top_k:
+                        break
+
+        # -----------------------------
+        # 5. Final formatting: trim, dedupe (preserve order)
+        # -----------------------------
+        seen = set()
+        final_results = []
+        for m in blended:
+            if m.id not in seen:
+                final_results.append(m)
+                seen.add(m.id)
+            if len(final_results) >= top_k:
+                break
+
+        # -----------------------------
+        # 6. Optional debug info
+        # -----------------------------
+        print(
+            "[DEBUG] Hybrid Search",
+            {
+                "text_query": text_query,
+                "text_results": [m.id for m in text_results],
+                "img_results": [m.id for m in img_results],
+                "intersection": [m.id for m in intersection],
+                "final": [m.id for m in final_results],
+            }
+        )
+
+        return final_results
+
 
     def get_entry(self, monster_id: str) -> Optional[MonsterEntry]:
         """Return a single entry if it exists in the dataset."""

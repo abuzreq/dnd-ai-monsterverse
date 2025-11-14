@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
@@ -17,17 +18,28 @@ from ..generation.generator import MonsterGenerator
 from ..generation.hybrid import MonsterHybridizer
 from ..generation.mutation import MonsterMutator
 
+from langchain_core.tools import tool
+from langchain_openai import ChatOpenAI
+from langchain.agents import create_agent
+from langchain.messages import HumanMessage, AIMessage, SystemMessage
 
 from pydantic import BaseModel
+
+from openai import OpenAI
+
 
 class MonsterFilterResult(BaseModel):
     matching_monster_ids: List[str]  # or List[int] depending on your data
     reasoning: str
-        
-from openai import OpenAI
-client = OpenAI()
 
-@dataclass
+
+class MonsterGenerationResult(BaseModel):
+    updated_monster_json: str
+    image_prompt: str
+    reasoning: str
+    generated_image_url: str
+
+
 class MonsterverseAPI:
     """Facade for backend API endpoints described in the spec."""
 
@@ -39,13 +51,122 @@ class MonsterverseAPI:
     hybridizer: MonsterHybridizer = field(default_factory=MonsterHybridizer)
     search: VectorSearch = field(init=False)
 
-    def __post_init__(self) -> None:
+    def __init__(self) -> None:
+        print("INIT")
+        self.client = OpenAI()
+        self.llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+        self.reasoning_llm = ChatOpenAI(
+            model="gpt-5-mini-2025-08-07")
+
+        # --------------- tools -------------------------
+        @tool("create_monster_variant")
+        def create_monster_variant(monster_json: str, image_url: str, user_instructions: str) -> dict:
+            """
+            Takes in json describing a monster (monster_json), a monster image url (monster_image_url), and a user request for modifications (user_instructions).
+            Returns: { "updated_monster_json": ..., "image_prompt": ..., "reasoning": ... }
+            """
+            image_bytes = Path(image_url).read_bytes()
+            monster_image_b64 = base64.b64encode(image_bytes).decode("utf-8")
+            monster_image_b64_url = f"data:image/jpeg;base64,{monster_image_b64}"
+
+            response = self.client.chat.completions.create(
+                model="gpt-5",
+                reasoning_effort="low",
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are an expert D&D monster designer. "
+                            "Modify the monster according to the user_instructions."
+                        )
+                    },
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": monster_json},
+                            {
+                                "type": "image_url",
+                                "image_url": {
+                                    "url": monster_image_b64_url
+                                }
+                            },
+                            {
+                                "type": "text",
+                                "text": (
+                                    f"""
+                                    Generate a new monster variation using these instructions:\n{user_instructions}\n\n
+                                    Return your answer in this JSON format only:
+                                    {{
+                                        "updated_monster_json": "{{JSON object representing the new monster}}",
+                                        "image_prompt": "a text prompt for generating an image of the new monster",
+                                        "reasoning": "short explanation of your reasoning"
+                                    }}
+                                    """
+                                )
+                            }
+                        ]
+                    }
+                ]
+            )
+            print("create_monster_variant response", response)
+            return response.choices[0].message.content
+
+        @tool("generate_monster_image")
+        def generate_monster_image(image_prompt: str) -> str:
+            """
+            Generates a monster image using OpenAI's image model using an image_prompt.
+            Returns url of the generated image (generated_image_url).
+            """
+            img = self.client.images.generate(
+                model="dall-e-3",
+                prompt=image_prompt,
+                size="1024x1024",
+            )
+            print(img)
+            '''
+            image_bytes = base64.b64decode(img.data[0].b64_json)
+
+            with open("output.png", "wb") as f:
+                f.write(image_bytes)
+    
+            return img.data[0].b64_json
+            '''
+
+            return img.data[0].url
+
+        @tool
+        def query_monsters(text: str = "Find similar") -> str:
+            """Return monster entries from vectordb of monsters using a text query."""
+            print("tool query_monsters response",)
+            results = self.search.hybrid_search(text, None, top_k=20)
+            return json.dumps([e for e in results])
+
+        # Create a LangChain agent that can call these tools
+        self.search_agent = create_agent(
+            tools=[],
+            model=self.llm,
+            system_prompt="You are a Dungeons & Dragons monster expert.",
+            response_format=MonsterFilterResult
+        )
+
+        self.generation_agent = create_agent(
+            tools=[
+                create_monster_variant,
+                generate_monster_image,
+            ],
+            model=self.reasoning_llm,
+            system_prompt="You are an expert D&D monster designer.",
+            response_format=MonsterGenerationResult,
+            debug=True,
+        )
+
         self.search = VectorSearch(
             dataset_path=self.dataset_path,
             persist_dir=self.vector_dir,
         )
 
     # ------------------------------------------------------------------ search
+
     def query_text(self, prompt: str, top_k: int = 5) -> List[MonsterEntry]:
         """Return similar monsters for the text prompt."""
         return self.search.search_text(prompt, top_k=top_k)
@@ -54,31 +175,39 @@ class MonsterverseAPI:
         """Return similar monsters based on an uploaded image."""
         return self.search.search_image(image_bytes, top_k=top_k)
 
+    def query_both(self, prompt: str, image_bytes: np.ndarray, top_k: int = 5) -> List[MonsterEntry]:
+        """Return similar monsters based on an uploaded image."""
+        return self.search.hybrid_search(prompt, image_bytes, top_k=top_k)
 
-
-    
     def ask(
         self,
         question: str,
-        num_monsters: int = 3,
-        image_bytes: Optional[np.ndarray] = None,
-    ) -> Dict[str, List[MonsterEntry]]:
-        """Answer a question via a lightweight RAG-style lookup."""
-        if not question:
-            return {"answer": "Please provide a question.", "context": []}
-        context_entries: List[MonsterEntry] = []
-        context_entries = self.query_text(question, top_k=15)
-        #answer = self._compose_answer(question, context_entries)
-        
-        # Step 2: compose context
-        context_text = "\n".join(json.dumps(e) for e in context_entries)
-        print("context_text", context_text)
+        top_k: int = 3,
+        image_bytes: np.ndarray = None,
+    ) -> Dict[str, List[str]]:
+        """Answer a question via a tool-using LangChain agent."""
 
-        # Step 3: ask the LLM to filter and reason
+        if not question and image_bytes is None:
+            return {"answer": "Please provide a question or an image.", "context": []}
+
+        if not question:
+            question = "Find similar monsters."
+
+        context_entries: List[MonsterEntry] = self.search.hybrid_search(
+            text_query=question,
+            image_bytes=image_bytes,
+            top_k=40)
+
+        context_text = "\n".join(json.dumps(e) for e in context_entries)
+        ids = [c.id for c in context_entries]
+        print("context", len(ids), ids)
+
+        # LLM prompt
         prompt = f"""
         You are a D&D monster expert.
 
-        Here are some monster entries:
+        
+        Here are some monster entries as context:
         {context_text}
 
         The user asked for: "{question}"
@@ -87,26 +216,24 @@ class MonsterverseAPI:
         1. Decide which monsters best fit the user's request.
         2. Be strict about numerical constraints (CR, HP, AC, etc).
         3. If nothing fits, return an empty list and explain that you couldn't find any.
-        4. Pick at most {num_monsters} monsters that best match the criteria.
+        4. Pick at most {top_k} monsters that best match the criteria.
 
         Return your answer in this JSON format only:
 
         {{
-        "matching_monster_ids": [/* array of monster IDs that match */],
-        "reasoning": "short explanation of why those IDs were chosen"
+          "matching_monster_ids": [/* array of monster IDs that match */],
+          "reasoning": "short explanation of why those IDs were chosen"
         }}
         """
+        inputs = {"messages": [{"role": "user", "content": prompt}]}
 
-        response = client.beta.chat.completions.parse(
-            model="gpt-4o-mini",
-            messages=[{"role": "user", "content": prompt}],
-            response_format=MonsterFilterResult,
-        )
+        # Use the agent to allow tool usage if needed
+        response_text = self.search_agent.invoke(inputs)
 
-        result: MonsterFilterResult = response.choices[0].message.parsed
-
-        matching_ids = result.matching_monster_ids  # <-- just the IDs
-        reasoning = result.reasoning                # <-- reasoning as a separate string
+        parsed_response: MonsterFilterResult = response_text.get(
+            "structured_response", "{}")
+        matching_ids = parsed_response.matching_monster_ids
+        reasoning = parsed_response.reasoning
 
         print("IDs:", matching_ids)
         print("Reasoning:", reasoning)
@@ -115,9 +242,43 @@ class MonsterverseAPI:
             "answer": reasoning,
             "context": matching_ids,
         }
+
+    def generate_monster_variant(self,
+                                 base_monster: MonsterEntry,
+                                 user_instructions: str,
+                                 ) -> Dict[str, Any]:
+
+        monster_json = json.dumps(base_monster)
+        print("---------------------", monster_json)
+        inputs = {"messages": [{"role": "user", "content": [
+            {"type": "text",
+                "text":
+                    (f"""
+                     You are expert D&D monster designer. Modify the monster according to the user instructions. 
+                     Use the tool create_monster_variant to create a new monster variant.
+                     Then use the tool generate_monster_image to create an image for the new monster.
+                     Return the final results of both create_monster_variant and generate_monster_image, namely:
+                       {{
+                                        "updated_monster_json": "{{JSON object representing the new monster}}",
+                                        "image_prompt": "a text prompt for generating an image of the new monster",
+                                        "reasoning": "short explanation of your reasoning",
+                                        "generated_image_url": "url of the generated monster image"
+                        }}
+                     """
+                     )},
+            {"type": "text",
+                "text": f"monster_json: {monster_json}"},
+            {"type": "text", "text": f"user_instructions: {user_instructions}"},
+
+        ]}]}
+
+        result = self.generation_agent.invoke(inputs)
         
+        print("generate_monster_variant result", result)
+        return result
 
     # ----------------------------------------------------------- forge stubs
+
     def generate_monster(self, payload: Dict[str, Any]) -> MonsterEntry:
         """API wrapper for generation endpoint."""
         return self.generator.generate_monster(
@@ -146,7 +307,8 @@ class MonsterverseAPI:
         for entry in context_entries:
             print("Entry in context for answer:", entry)
             name = entry.get("name", "Unknown")
-            description = entry.get("description") or "No description available."
+            description = entry.get(
+                "description") or "No description available."
             description = " ".join(description.split())
 
             stats_data = entry.get("stats", {}) or {}
@@ -160,7 +322,6 @@ class MonsterverseAPI:
             f"Based on {len(context_entries)} similar monsters related to '{question}', "
             f"here is what I found:\n{summary}"
         )
-
 
     def _entry_to_dict(self, entry: MonsterEntry) -> Dict[str, Any]:
         return {
@@ -178,4 +339,3 @@ class MonsterverseAPI:
             "actions": entry.actions,
             "image_url": entry.image_url,
         }
-
