@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import numpy as np
-
+from PIL import Image
 
 from ..config import DATA_DIR
 from ..data_intelligence.dataset import MonsterEntry
@@ -26,6 +26,8 @@ from langchain.messages import HumanMessage, AIMessage, SystemMessage
 from pydantic import BaseModel
 
 from openai import OpenAI
+from google import genai
+from google.genai import types
 
 
 class MonsterFilterResult(BaseModel):
@@ -37,7 +39,7 @@ class MonsterGenerationResult(BaseModel):
     updated_monster_json: str
     image_prompt: str
     reasoning: str
-    generated_image_url: str
+    generated_image_local_path: str
 
 
 class MonsterverseAPI:
@@ -54,24 +56,25 @@ class MonsterverseAPI:
     def __init__(self) -> None:
         print("INIT")
         self.client = OpenAI()
+        self.google_client = genai.Client()
         self.llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
         self.reasoning_llm = ChatOpenAI(
             model="gpt-5-mini-2025-08-07")
 
         # --------------- tools -------------------------
         @tool("create_monster_variant")
-        def create_monster_variant(monster_json: str, image_url: str, user_instructions: str) -> dict:
+        def create_monster_variant(monster_json: str, user_instructions: str) -> dict:
             """
-            Takes in json describing a monster (monster_json), a monster image url (monster_image_url), and a user request for modifications (user_instructions).
+            Takes in json describing a monster (monster_json), and a user request for modifications (user_instructions).
             Returns: { "updated_monster_json": ..., "image_prompt": ..., "reasoning": ... }
             """
-            image_bytes = Path(image_url).read_bytes()
-            monster_image_b64 = base64.b64encode(image_bytes).decode("utf-8")
-            monster_image_b64_url = f"data:image/jpeg;base64,{monster_image_b64}"
+            # image_bytes = Path(image_url).read_bytes()
+            # monster_image_b64 = base64.b64encode(image_bytes).decode("utf-8")
+            # monster_image_b64_url = f"data:image/jpeg;base64,{monster_image_b64}"
 
             response = self.client.chat.completions.create(
                 model="gpt-5",
-                reasoning_effort="low",
+                reasoning_effort="minimal",
                 messages=[
                     {
                         "role": "system",
@@ -84,12 +87,6 @@ class MonsterverseAPI:
                         "role": "user",
                         "content": [
                             {"type": "text", "text": monster_json},
-                            {
-                                "type": "image_url",
-                                "image_url": {
-                                    "url": monster_image_b64_url
-                                }
-                            },
                             {
                                 "type": "text",
                                 "text": (
@@ -108,31 +105,40 @@ class MonsterverseAPI:
                     }
                 ]
             )
+
             print("create_monster_variant response", response)
             return response.choices[0].message.content
 
         @tool("generate_monster_image")
-        def generate_monster_image(image_prompt: str) -> str:
+        def generate_monster_image(image_prompt: str, original_image_url: str) -> str:
             """
-            Generates a monster image using OpenAI's image model using an image_prompt.
-            Returns url of the generated image (generated_image_url).
+            Generates a monster image uusing an image_prompt and the original monster original_image_url.
+            Returns the local path of the generated image (generated_image_local_path).
             """
-            img = self.client.images.generate(
-                model="dall-e-3",
-                prompt=image_prompt,
-                size="1024x1024",
+            print("generate_monster_image called with", image_prompt, original_image_url)
+            image_bytes = Path(original_image_url).read_bytes()
+
+            response = self.google_client.models.generate_content(
+                model="gemini-2.5-flash-image",
+                contents=[image_prompt,
+                          types.Part.from_bytes(
+                              data=image_bytes,
+                              mime_type='image/jpeg',
+                          )],
             )
-            print(img)
-            '''
-            image_bytes = base64.b64decode(img.data[0].b64_json)
+            print("generate_monster_image response", response)
 
-            with open("output.png", "wb") as f:
-                f.write(image_bytes)
-    
-            return img.data[0].b64_json
-            '''
-
-            return img.data[0].url
+            full_path = ""
+            for part in response.parts:
+                if part.text is not None:
+                    print(part.text)
+                elif part.inline_data is not None:
+                    image_path = "generated_image.png"
+                    image = part.as_image()
+                    image.save(image_path)
+                    full_path = Path(image_path).resolve()
+            print(f"-------------Generated image saved to {full_path}")
+            return full_path
 
         @tool
         def query_monsters(text: str = "Find similar") -> str:
@@ -256,18 +262,24 @@ class MonsterverseAPI:
                     (f"""
                      You are expert D&D monster designer. Modify the monster according to the user instructions. 
                      Use the tool create_monster_variant to create a new monster variant.
-                     Then use the tool generate_monster_image to create an image for the new monster.
+                     Don't change 'original_image_url'
+                     Then use the tool generate_monster_image to create an image for the new monster given the image_prompt, and the monster image_url (found in monster_json). 
+                     The tool generate_monster_image will return a path which you should return as generated_image_local_path.
                      Return the final results of both create_monster_variant and generate_monster_image, namely:
                        {{
                                         "updated_monster_json": "{{JSON object representing the new monster}}",
                                         "image_prompt": "a text prompt for generating an image of the new monster",
                                         "reasoning": "short explanation of your reasoning",
-                                        "generated_image_url": "url of the generated monster image"
+                                        "generated_image_local_path": "url of the generated monster image"
                         }}
                      """
                      )},
             {"type": "text",
                 "text": f"monster_json: {monster_json}"},
+            {
+                "type": "text",
+                "original_image_url":  base_monster.get("image_url") or "",       
+            },
             {"type": "text", "text": f"user_instructions: {user_instructions}"},
 
         ]}]}

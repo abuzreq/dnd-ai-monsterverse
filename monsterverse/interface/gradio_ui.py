@@ -107,10 +107,10 @@ def build_interface(api: MonsterverseAPI | None = None) -> gr.Blocks:
                         type="numpy", label="Image Query",  height=300)
 
                 with gr.Row():
-                    with gr.Column(scale=2.5, min_width=300):
+                    with gr.Column(scale=5, min_width=300):
                         gallery = gr.Gallery(label="Results", columns=5, rows=1,
                                              height=620, object_fit="contain", allow_preview=False)
-                    with gr.Column(scale=1, min_width=350):
+                    with gr.Column(scale=2, min_width=350):
                         monster_details = gr.JSON(label="Monster Details")
                         generate_switch_btn = gr.Button(
                             "Generate Variation ==>")
@@ -180,10 +180,9 @@ def build_interface(api: MonsterverseAPI | None = None) -> gr.Blocks:
                                 monster_id, generation_desc_text)
                             structured_response: MonsterGenerationResult = result.get(
                                 "structured_response", {})
-                            result_image_url = structured_response.generated_image_url
-                            if result_image_url is not None:
-                                response = requests.get(result_image_url)
-                                image = Image.open(BytesIO(response.content))
+                            result_image_path = structured_response.generated_image_local_path
+                            if result_image_path is not None:
+                                image = Image.open(result_image_path)
 
                             return image, structured_response.updated_monster_json
 
