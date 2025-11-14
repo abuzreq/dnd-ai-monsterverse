@@ -27,7 +27,7 @@ def _entry_to_gallery_item(entry: MonsterEntry | dict) -> tuple[str, str]:
     ac = entry.get("armor_class", stats.get("armor_class", "N/A"))
     hp = entry.get("hit_points", stats.get("hit_points", "N/A"))
     caption = f"{id} - Type: {type_} | CR: {cr} | AC: {ac} | HP: {hp}"
-    return image, caption, 
+    return image, caption,
 
 
 def _entries_to_gallery(entries: list[MonsterEntry | dict]) -> list[tuple[str, str]]:
@@ -43,12 +43,15 @@ def build_interface(api: MonsterverseAPI | None = None) -> gr.Blocks:
     def handle_text_search(query: str, top_k: int):
         if not query:
             return []
-        return _entries_to_gallery(api.query_text(query, top_k=top_k))
+        gallery_items = _entries_to_gallery(api.query_text(query, top_k=top_k))
+        return "Retrieving similar monsters by description/attributes...", gallery_items, gallery_items
 
     def handle_image_search(image_bytes: np.ndarray, top_k: int):
         if image_bytes is None:
             return []
-        return _entries_to_gallery(api.query_image(image_bytes, top_k=top_k))
+        gallery_items = _entries_to_gallery(
+            api.query_image(image_bytes, top_k=top_k))
+        return "Retrieving similar monsters by image...", gallery_items, gallery_items
 
     def handle_question(question: str, image_bytes: np.ndarray, top_k: int):
         response = api.ask(question, top_k=top_k, image_bytes=image_bytes)
@@ -64,11 +67,11 @@ def build_interface(api: MonsterverseAPI | None = None) -> gr.Blocks:
                 context_entries.append(api.search.get_entry(item))
         context_entries = context_entries[:top_k]
         gallery_items = _entries_to_gallery(context_entries)
-        return "Reasoning:\n" + response.get("answer", ""), gallery_items, gallery_items
-    
+        return "LLM Reasoning:\n" + response.get("answer", ""), gallery_items, gallery_items
+
     def generate_monster(monster_id: str, user_description: str):
         print("generate_monster", monster_id, user_description)
-        
+
         entry = api.search.get_entry(monster_id)
         if entry is None:
             return [], []
@@ -77,100 +80,116 @@ def build_interface(api: MonsterverseAPI | None = None) -> gr.Blocks:
 
         return response
 
-        
     with gr.Blocks(title="Monsterverse Explorer", fill_height=True) as demo:
         gr.Markdown(
             "## Monsterverse Explorer\n"
             "Search, compare, and ask questions about D&D monsters."
         )
-        with gr.Tab("Ask"):
-            imgs = gr.State()
-            with gr.Row():
-                with gr.Column():
-                    question_box = gr.Textbox(
-                        label="Criteria", placeholder="Which fiends resist fire damage?")
-                    ask_topk = gr.Slider(1, 10, value=3, step=1, label="Top K")
-                    ask_button = gr.Button("Ask Monsterverse")
-                image_input = gr.Image(
-                    type="numpy", label="Optional ref image",  height=300)
-            
-            with gr.Row():
-                with gr.Column(scale=3, min_width=300):
-                    answer_box = gr.Markdown()
-                    gallery = gr.Gallery(label="Results", columns=5, rows=1,
-                                        height=620, object_fit="contain", allow_preview=False)
-                with gr.Column(scale=1, min_width=300):
-                    monster_details = gr.Markdown(height=300, label="Monster Details")
-                    
-                    generation_desc = gr.Textbox(
+        imgs = gr.State()
+        selected_id = gr.Textbox(visible=False)
+        selected_path = gr.Textbox(visible=False)
+        selected_monster = gr.State()
+        selected_monster_image = gr.State()
+        with gr.Tabs() as tabs:
+            with gr.TabItem("Search", id=0):
+                with gr.Row():
+                    with gr.Column():
+                        question_box = gr.Textbox(
+                            label="Criteria", placeholder="Which fiends resist fire damage?")
+                        ask_topk = gr.Slider(
+                            1, 10, value=3, step=1, label="Top K")
+                        with gr.Row():
+                            ask_button = gr.Button("Ask Monsterverse")
+                            text_button = gr.Button("Search by Text")
+                            image_button = gr.Button("Search by Image")
+                        answer_box = gr.Markdown()
+                    image_input = gr.Image(
+                        type="numpy", label="Image Query",  height=300)
+
+                with gr.Row():
+                    with gr.Column(scale=2.5, min_width=300):
+                        gallery = gr.Gallery(label="Results", columns=5, rows=1,
+                                             height=620, object_fit="contain", allow_preview=False)
+                    with gr.Column(scale=1, min_width=350):
+                        monster_details = gr.JSON(label="Monster Details")
+                        generate_switch_btn = gr.Button(
+                            "Generate Variation ==>")
+
+                def change_to_generate_tab():
+                    return gr.Tabs(selected=1)
+
+                def change_to_search_tab():
+                    return gr.Tabs(selected=0)
+
+                generate_switch_btn.click(change_to_generate_tab, None, tabs)
+
+                ask_button.click(
+                    handle_question,
+                    inputs=[question_box, image_input, ask_topk],
+                    outputs=[answer_box, gallery, imgs],
+                )
+                text_button.click(
+                    handle_text_search,
+                    inputs=[question_box, ask_topk],
+                    outputs=[answer_box, gallery, imgs],
+                )
+
+                image_button.click(
+                    handle_image_search,
+                    inputs=[image_input, ask_topk],
+                    outputs=[answer_box, gallery, imgs],
+                )
+
+                def get_select_index(imgs, evt: gr.SelectData):
+                    index = int(evt.index)
+                    monster_caption = imgs[index][1]
+                    monster_id = monster_caption.split(" - ")[0]
+                    entry = api.search.get_entry(monster_id)
+                    monster_json = json.dumps(entry)
+                    return monster_id, evt.value['image']['path'], monster_json, monster_json, evt.value['image']['path']
+
+                gallery.select(get_select_index, [imgs], [
+                    selected_id, selected_path, monster_details, selected_monster, selected_monster_image])
+
+            with gr.TabItem("Generate", id=1):
+                with gr.Row():
+                    with gr.Column(scale=1):
+                        gr.Markdown("## Selected Monster")
+                        current_image = gr.Image(height=382)
+                        monster_details = gr.JSON(
+                            label="Monster Details", height=400)
+                        generation_desc = gr.Textbox(
                             label="Describe how you wish to change it?", placeholder="Stronger, with wings")
-                    selected_id = gr.Textbox(visible=False)
-                    selected_path= gr.Textbox(visible=False)
-                    generate_btn = gr.Button("Generate Variant")
-                    generated_image = gr.Image()
-                    
-            ask_button.click(
-                handle_question,
-                inputs=[question_box, image_input, ask_topk],
-                outputs=[answer_box, gallery, imgs],
-            )
 
-            def get_select_index(imgs, evt: gr.SelectData):
-                print("get_select_index evt", evt.value)
-                index = int(evt.index)
-                monster_caption = imgs[index][1]
-                monster_id = monster_caption.split(" - ")[0]
-                entry = api.search.get_entry(monster_id)
-                 
-                return monster_id, evt.value['image']['path'], json.dumps(entry)
-    
-            gallery.select(get_select_index, [imgs], [selected_id, selected_path, monster_details])
+                        generate_btn = gr.Button(
+                            value="Generate Variant", variant="primary")
+                        selected_monster.change(
+                            lambda x: x, inputs=selected_monster, outputs=[monster_details])
+                        selected_monster_image.change(
+                            lambda x: x, inputs=selected_monster_image, outputs=[current_image])
+                    with gr.Column(scale=1):
+                        gr.Markdown("## Generated Monster")
+                        generated_image = gr.Image(height=382)
+                        generated_monster_details = gr.JSON(
+                            label="New Monster Details", height=400)
+                        generate_switch_btn = gr.Button("Add to Collection")
 
-            def handle_generate_monster(imgs, monster_id, generation_desc_text):
-                #print("handle_generate_monster", monster_id, image_path, generation_desc_text)
-                result = generate_monster(monster_id, generation_desc_text)
+                        def handle_generate_monster(imgs, monster_id, generation_desc_text):
+                            # print("handle_generate_monster", monster_id, image_path, generation_desc_text)
+                            result = generate_monster(
+                                monster_id, generation_desc_text)
+                            structured_response: MonsterGenerationResult = result.get(
+                                "structured_response", {})
+                            result_image_url = structured_response.generated_image_url
+                            if result_image_url is not None:
+                                response = requests.get(result_image_url)
+                                image = Image.open(BytesIO(response.content))
 
-                print("handle_generate_monster result", result)
-                '''
-                result_image_base64 = result.get("generated_image_base64", None)
-                image_bytes = base64.b64decode(result_image_base64)
-                image_numpy = np.frombuffer(image_bytes, dtype=np.uint8)
-                
-                '''
-                structured_response : MonsterGenerationResult = result.get("structured_response", {})
-                result_image_url = structured_response.generated_image_url
-                if result_image_url is not None:
-                    response = requests.get(result_image_url)
-                    image = Image.open(BytesIO(response.content))                
+                            return image, structured_response.updated_monster_json
 
-                return image
+                        generate_btn.click(handle_generate_monster, [
+                            imgs, selected_id, generation_desc], [generated_image, generated_monster_details])
 
-            generate_btn.click(handle_generate_monster, [imgs, selected_id, generation_desc], [generated_image])
-
-        with gr.Tab("Text Search"):
-            text_input = gr.Textbox(
-                label="Describe a monster", placeholder="fire-breathing dragon with high AC")
-            topk_slider = gr.Slider(1, 10, value=5, step=1, label="Top K")
-            text_button = gr.Button("Search")
-            text_results = gr.Gallery(
-                label="Results", columns=5, rows=1, height=520, object_fit="contain")
-            text_button.click(
-                handle_text_search,
-                inputs=[text_input, topk_slider],
-                outputs=text_results,
-            )
-        with gr.Tab("Image Search"):
-            image_input = gr.Image(
-                type="numpy", label="Upload reference", height=500)
-            image_topk = gr.Slider(1, 10, value=5, step=1, label="Top K")
-            image_button = gr.Button("Search by Image")
-            image_results = gr.Gallery(
-                label="Results", columns=5, rows=1, height=520, object_fit="contain")
-            image_button.click(
-                handle_image_search,
-                inputs=[image_input, image_topk],
-                outputs=image_results,
-            )
     return demo
 
 

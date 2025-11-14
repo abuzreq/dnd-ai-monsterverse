@@ -273,7 +273,7 @@ class MonsterverseAPI:
         ]}]}
 
         result = self.generation_agent.invoke(inputs)
-        
+
         print("generate_monster_variant result", result)
         return result
 
