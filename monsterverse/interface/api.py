@@ -14,14 +14,12 @@ from PIL import Image
 from ..config import DATA_DIR
 from ..data_intelligence.dataset import MonsterEntry
 from ..data_intelligence.search import VectorSearch
-from ..generation.generator import MonsterGenerator
-from ..generation.hybrid import MonsterHybridizer
-from ..generation.mutation import MonsterMutator
 
 from langchain_core.tools import tool
-from langchain_openai import ChatOpenAI
+
 from langchain.agents import create_agent
 from langchain.messages import HumanMessage, AIMessage, SystemMessage
+from langchain_google_genai import ChatGoogleGenerativeAI
 
 from pydantic import BaseModel
 
@@ -47,80 +45,34 @@ class MonsterverseAPI:
 
     dataset_path: Optional[Path] = None
     vector_dir: Path = DATA_DIR / "chroma_db"
-
-    generator: MonsterGenerator = field(default_factory=MonsterGenerator)
-    mutator: MonsterMutator = field(default_factory=MonsterMutator)
-    hybridizer: MonsterHybridizer = field(default_factory=MonsterHybridizer)
     search: VectorSearch = field(init=False)
 
     def __init__(self) -> None:
         print("INIT")
-        self.client = OpenAI()
         self.google_client = genai.Client()
-        self.llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
-        self.reasoning_llm = ChatOpenAI(
-            model="gpt-5-mini-2025-08-07")
+
+        self.reasoning_llm = ChatGoogleGenerativeAI(
+            model="gemini-2.5-flash",
+            temperature=0,
+            max_tokens=None,
+            max_retries=2,
+        )
+
 
         # --------------- tools -------------------------
-        @tool("create_monster_variant")
-        def create_monster_variant(monster_json: str, user_instructions: str) -> dict:
-            """
-            Takes in json describing a monster (monster_json), and a user request for modifications (user_instructions).
-            Returns: { "updated_monster_json": ..., "image_prompt": ..., "reasoning": ... }
-            """
-            # image_bytes = Path(image_url).read_bytes()
-            # monster_image_b64 = base64.b64encode(image_bytes).decode("utf-8")
-            # monster_image_b64_url = f"data:image/jpeg;base64,{monster_image_b64}"
-
-            response = self.client.chat.completions.create(
-                model="gpt-5",
-                reasoning_effort="minimal",
-                messages=[
-                    {
-                        "role": "system",
-                        "content": (
-                            "You are an expert D&D monster designer. "
-                            "Modify the monster according to the user_instructions."
-                        )
-                    },
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": monster_json},
-                            {
-                                "type": "text",
-                                "text": (
-                                    f"""
-                                    Generate a new monster variation using these instructions:\n{user_instructions}\n\n
-                                    Return your answer in this JSON format only:
-                                    {{
-                                        "updated_monster_json": "{{JSON object representing the new monster}}",
-                                        "image_prompt": "a text prompt for generating an image of the new monster",
-                                        "reasoning": "short explanation of your reasoning"
-                                    }}
-                                    """
-                                )
-                            }
-                        ]
-                    }
-                ]
-            )
-
-            print("create_monster_variant response", response)
-            return response.choices[0].message.content
-
         @tool("generate_monster_image")
         def generate_monster_image(image_prompt: str, original_image_url: str) -> str:
             """
-            Generates a monster image uusing an image_prompt and the original monster original_image_url.
+            Generates a monster image using an image_prompt and the original monster original_image_url.
             Returns the local path of the generated image (generated_image_local_path).
             """
-            print("generate_monster_image called with", image_prompt, original_image_url)
+            print("generate_monster_image called with",
+                  image_prompt, original_image_url)
             image_bytes = Path(original_image_url).read_bytes()
 
             response = self.google_client.models.generate_content(
                 model="gemini-2.5-flash-image",
-                contents=[image_prompt,
+                contents=[(image_prompt + "Keep the style and background consistent with the original image."),
                           types.Part.from_bytes(
                               data=image_bytes,
                               mime_type='image/jpeg',
@@ -150,14 +102,13 @@ class MonsterverseAPI:
         # Create a LangChain agent that can call these tools
         self.search_agent = create_agent(
             tools=[],
-            model=self.llm,
+            model=self.reasoning_llm,
             system_prompt="You are a Dungeons & Dragons monster expert.",
             response_format=MonsterFilterResult
         )
 
         self.generation_agent = create_agent(
             tools=[
-                create_monster_variant,
                 generate_monster_image,
             ],
             model=self.reasoning_llm,
@@ -256,55 +207,47 @@ class MonsterverseAPI:
 
         monster_json = json.dumps(base_monster)
         print("---------------------", monster_json)
-        inputs = {"messages": [{"role": "user", "content": [
-            {"type": "text",
-                "text":
-                    (f"""
-                     You are expert D&D monster designer. Modify the monster according to the user instructions. 
-                     Use the tool create_monster_variant to create a new monster variant.
-                     Don't change 'original_image_url'
-                     Then use the tool generate_monster_image to create an image for the new monster given the image_prompt, and the monster image_url (found in monster_json). 
-                     The tool generate_monster_image will return a path which you should return as generated_image_local_path.
-                     Return the final results of both create_monster_variant and generate_monster_image, namely:
-                       {{
-                                        "updated_monster_json": "{{JSON object representing the new monster}}",
-                                        "image_prompt": "a text prompt for generating an image of the new monster",
-                                        "reasoning": "short explanation of your reasoning",
-                                        "generated_image_local_path": "url of the generated monster image"
-                        }}
-                     """
-                     )},
-            {"type": "text",
-                "text": f"monster_json: {monster_json}"},
+        inputs = {"messages": [
             {
-                "type": "text",
-                "original_image_url":  base_monster.get("image_url") or "",       
+                "role": "system",
+                        "content": (
+                            "You are an expert D&D monster designer. "
+                            "Modify the monster according to the user_instructions."
+                        )
             },
-            {"type": "text", "text": f"user_instructions: {user_instructions}"},
-
-        ]}]}
+            {
+                "role": "user",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": (
+                                    f"""
+                                    Given the following monster description:
+                                    monster_json: {monster_json}"
+                                    Generate a new monster variation following these instructions:\n{user_instructions}\n\n
+                                    First create a JSON object representing the new monster with updated fields.
+                                    Second, create a text prompt for generating an image of the new monster.
+                                    This should result in an updated_monster_json and an image_prompt for generating a new monster image as well as reasoning for the updates. 
+                                    Then use the tool generate_monster_image to create an image for the new monster given the image_prompt, and the monster image_url (found in monster_json). 
+                                    This will return a path which you should return as generated_image_local_path.
+                                    Return the final results in this JSON format only:
+                                    {{
+                                                        "updated_monster_json": "{{JSON object representing the new monster}}",
+                                                        "image_prompt": "a text prompt for generating an image of the new monster",
+                                                        "reasoning": "short explanation of your reasoning",
+                                                        "generated_image_local_path": "url of the generated monster image"
+                                        }}
+                                    """
+                                )
+                            }
+                        ]
+            },
+        ]}
 
         result = self.generation_agent.invoke(inputs)
 
         print("generate_monster_variant result", result)
         return result
-
-    # ----------------------------------------------------------- forge stubs
-
-    def generate_monster(self, payload: Dict[str, Any]) -> MonsterEntry:
-        """API wrapper for generation endpoint."""
-        return self.generator.generate_monster(
-            prompt=payload.get("prompt", ""),
-            traits=payload.get("traits", {}),
-        )
-
-    def mutate_monster(self, payload: Dict[str, Any]) -> MonsterEntry:
-        """API wrapper for mutation endpoint."""
-        raise NotImplementedError("Mutation API not implemented yet.")
-
-    def hybridize(self, payload: Dict[str, List[str]]) -> MonsterEntry:
-        """Combine multiple monsters."""
-        raise NotImplementedError("Hybrid API not implemented yet.")
 
     # ---------------------------------------------------------------- helpers
     def _compose_answer(

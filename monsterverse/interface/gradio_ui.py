@@ -13,6 +13,15 @@ import requests
 from io import BytesIO
 from .api import MonsterGenerationResult, MonsterverseAPI
 from ..data_intelligence.dataset import MonsterEntry
+import re
+
+# Regex that matches a backslash NOT followed by a valid JSON escape sequence
+
+INVALID_ESCAPE_RE = re.compile(
+    r'\\(?!["\\/bfnrtu])'   # Anything like \x where x is NOT a valid escape
+)
+
+
 
 PLACEHOLDER_IMAGE = "https://via.placeholder.com/512x384.png?text=Monsterverse"
 
@@ -183,14 +192,20 @@ def build_interface(api: MonsterverseAPI | None = None) -> gr.Blocks:
                             result_image_path = structured_response.generated_image_local_path
                             if result_image_path is not None:
                                 image = Image.open(result_image_path)
-
-                            return image, structured_response.updated_monster_json
+                            
+                            return image, clean_invalid_escapes(structured_response.updated_monster_json)
 
                         generate_btn.click(handle_generate_monster, [
                             imgs, selected_id, generation_desc], [generated_image, generated_monster_details])
 
     return demo
 
+def clean_invalid_escapes(json_text: str) -> str:
+    """
+    Replace invalid escape sequences in a JSON string
+    by doubling the backslash.
+    """
+    return INVALID_ESCAPE_RE.sub(r'\\\\', json_text)
 
 def launch(api: MonsterverseAPI | None = None, **kwargs: object) -> None:
     """Launch the Gradio Blocks app."""
