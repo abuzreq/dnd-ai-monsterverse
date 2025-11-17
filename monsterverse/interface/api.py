@@ -225,10 +225,10 @@ class MonsterverseAPI:
                                     Given the following monster description:
                                     monster_json: {monster_json}"
                                     Generate a new monster variation following these instructions:\n{user_instructions}\n\n
-                                    First create a JSON object representing the new monster with updated fields.
-                                    Second, create a text prompt for generating an image of the new monster.
+                                    First create a JSON object (updated_monster_json) representing the new monster with updated fields.
+                                    Second, create an image_prompt for generating an image of the new monster. Keep the style and background consistent with the original image.
                                     This should result in an updated_monster_json and an image_prompt for generating a new monster image as well as reasoning for the updates. 
-                                    Then use the tool generate_monster_image to create an image for the new monster given the image_prompt, and the monster image_url (found in monster_json). 
+                                    Next, use the tool generate_monster_image to create an image for the new monster given the image_prompt, and the monster image_url (found in monster_json). 
                                     This will return a path which you should return as generated_image_local_path.
                                     Return the final results in this JSON format only:
                                     {{

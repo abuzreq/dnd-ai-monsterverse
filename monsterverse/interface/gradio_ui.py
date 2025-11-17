@@ -4,8 +4,10 @@ from __future__ import annotations
 import base64
 import json
 from pathlib import Path
+from typing import Dict
 
 import numpy as np
+import plotly.graph_objects as go
 
 import gradio as gr
 from PIL import Image
@@ -24,6 +26,211 @@ INVALID_ESCAPE_RE = re.compile(
 
 
 PLACEHOLDER_IMAGE = "https://via.placeholder.com/512x384.png?text=Monsterverse"
+
+ABILITY_ORDER = ["STR", "DEX", "CON", "INT", "WIS", "CHA"]
+ABILITY_SUMMARY = {
+    "STR": "raw physical strength",
+    "DEX": "agility and reflexive accuracy",
+    "CON": "endurance and toughness",
+    "INT": "tactical acumen",
+    "WIS": "perception and instinct",
+    "CHA": "charismatic or spellcasting presence",
+}
+ABILITY_THEME = {
+    "STR": "a brutish melee bruiser",
+    "DEX": "a nimble aerial or skirmisher",
+    "CON": "a tough endurance specialist",
+    "INT": "a clever tactician or spellcaster",
+    "WIS": "a perceptive predator",
+    "CHA": "a commanding spellcaster or leader",
+}
+
+
+def _empty_ability_figure() -> go.Figure:
+    fig = go.Figure()
+    fig.update_layout(
+        title="Ability score scatter",
+        xaxis=dict(visible=False),
+        yaxis=dict(visible=False),
+        annotations=[
+            dict(
+                text="Select a monster to visualize its ability scores.",
+                x=0.5,
+                y=0.5,
+                showarrow=False,
+                font=dict(size=16),
+            )
+        ],
+    )
+    return fig
+
+
+def _extract_ability_scores(monster_json: str) -> Dict[str, int]:
+    if not monster_json:
+        return {}
+    try:
+        payload = json.loads(monster_json)
+    except json.JSONDecodeError:
+        return {}
+
+    ability_scores = payload.get("ability_scores") or {}
+    if not ability_scores:
+        stats = payload.get("stats") or {}
+        ability_scores = stats.get("ability_scores") or stats.get("abilities") or {}
+
+    parsed: Dict[str, int] = {}
+    if isinstance(ability_scores, dict):
+        for stat, value in ability_scores.items():
+            clean = stat.upper()
+            if isinstance(value, (int, float)):
+                parsed[clean] = int(value)
+            else:
+                try:
+                    parsed[clean] = int(float(value))
+                except (TypeError, ValueError):
+                    continue
+    return parsed
+
+
+def _build_stat_scatter(
+    base_scores: Dict[str, int], mutated_scores: Dict[str, int]
+) -> go.Figure:
+    stats = ABILITY_ORDER
+    base_vals = [base_scores.get(stat, 10) for stat in stats]
+    mutated_vals = [
+        mutated_scores.get(stat, base_vals[idx]) for idx, stat in enumerate(stats)
+    ]
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=stats,
+            y=base_vals,
+            mode="lines+markers",
+            name="Base",
+            line=dict(dash="dash", color="#888"),
+            marker=dict(size=10),
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=stats,
+            y=mutated_vals,
+            mode="lines+markers+text",
+            name="Dragged",
+            marker=dict(size=14, color="#ff7f0e"),
+            text=mutated_vals,
+            textposition="top center",
+        )
+    )
+    ceiling = max(30, max(base_vals + mutated_vals) + 2)
+    fig.update_layout(
+        title="Interactive ability scatter (drag sliders to move points)",
+        xaxis=dict(title="Ability"),
+        yaxis=dict(range=[0, ceiling], title="Score"),
+        hovermode="x unified",
+    )
+    return fig
+
+
+def _format_delta_summary(
+    base_scores: Dict[str, int], mutated_scores: Dict[str, int]
+) -> str:
+    if not base_scores:
+        return "Select a monster to visualize its abilities."
+
+    lines: list[str] = []
+    for stat in ABILITY_ORDER:
+        base = base_scores.get(stat, 10)
+        target = mutated_scores.get(stat, base)
+        delta = target - base
+        if delta == 0:
+            continue
+        direction = "Increase" if delta > 0 else "Decrease"
+        lines.append(
+            f"{direction} {stat} ({ABILITY_SUMMARY[stat]}) "
+            f"by {abs(delta)} to end up at {target}."
+        )
+
+    if not lines:
+        return "No adjustments yet; drag a point or use the sliders to explore stat variants."
+    return "Ability delta summary:\n" + "\n".join(lines)
+
+
+def _compose_stat_instruction(
+    base_scores: Dict[str, int], mutated_scores: Dict[str, int]
+) -> str:
+    deltas = {}
+    for stat in ABILITY_ORDER:
+        base = base_scores.get(stat, 10)
+        mutated = mutated_scores.get(stat, base)
+        delta = mutated - base
+        if delta != 0:
+            deltas[stat] = delta
+
+    if not deltas:
+        return "No stat changes were made; keep the monster as-is."
+
+    steps: list[str] = []
+    for stat, delta in sorted(deltas.items(), key=lambda item: abs(item[1]), reverse=True):
+        direction = "Increase" if delta > 0 else "Decrease"
+        target = base_scores.get(stat, 10) + delta
+        steps.append(
+            f"{direction} {stat} ({ABILITY_SUMMARY[stat]}) by {abs(delta)} "
+            f"so that it lands at {target}."
+        )
+
+    primary_stat = max(deltas.items(), key=lambda item: abs(item[1]))[0]
+    theme = ABILITY_THEME.get(primary_stat, "a nuanced variant")
+    instruction = (
+        "Use these stat shifts to craft a new monster variation:\n"
+        + "\n".join(steps)
+        + f"\nEmphasize {theme} to reflect the relative stat changes."
+    )
+    return instruction
+
+
+def _default_slider_values(monster_json: str) -> list[int]:
+    ability_scores = _extract_ability_scores(monster_json)
+    if not ability_scores:
+        return [10] * len(ABILITY_ORDER)
+    return [ability_scores.get(stat, 10) for stat in ABILITY_ORDER]
+
+
+def _update_stat_visualization(
+    monster_json: str,
+    str_val: int,
+    dex_val: int,
+    con_val: int,
+    int_val: int,
+    wis_val: int,
+    cha_val: int,
+) -> tuple[go.Figure, str]:
+    if not monster_json:
+        return _empty_ability_figure(), "Select a monster to visualize its abilities."
+
+    base_scores = _extract_ability_scores(monster_json)
+    if not base_scores:
+        return _empty_ability_figure(), "Selected monster has no recorded ability scores."
+
+    mutated_scores = {
+        "STR": str_val,
+        "DEX": dex_val,
+        "CON": con_val,
+        "INT": int_val,
+        "WIS": wis_val,
+        "CHA": cha_val,
+    }
+    figure = _build_stat_scatter(base_scores, mutated_scores)
+    summary = _format_delta_summary(base_scores, mutated_scores)
+    return figure, summary
+
+
+def _sync_stats_on_selection(monster_json: str):
+    slider_values = _default_slider_values(monster_json)
+    figure, summary = _update_stat_visualization(monster_json, *slider_values)
+    return (*slider_values, figure, summary)
+
 
 
 def _entry_to_gallery_item(entry: MonsterEntry | dict) -> tuple[str, str]:
@@ -88,6 +295,40 @@ def build_interface(api: MonsterverseAPI | None = None) -> gr.Blocks:
             entry, user_description)
 
         return response
+
+    def handle_visualize_generate(
+        monster_json: str,
+        monster_id: str,
+        str_val: int,
+        dex_val: int,
+        con_val: int,
+        int_val: int,
+        wis_val: int,
+        cha_val: int,
+    ):
+        if not monster_json or not monster_id:
+            return "Select a monster before visualizing stats.", {"error": "monster not selected"}
+        base_scores = _extract_ability_scores(monster_json)
+        if not base_scores:
+            return "Unable to read the selected monster's abilities.", {"error": "missing ability data"}
+        mutated_scores = {
+            "STR": str_val,
+            "DEX": dex_val,
+            "CON": con_val,
+            "INT": int_val,
+            "WIS": wis_val,
+            "CHA": cha_val,
+        }
+        instructions = _compose_stat_instruction(base_scores, mutated_scores)
+        result = generate_monster(monster_id, instructions)
+        
+        structured_response: MonsterGenerationResult = result.get("structured_response", {})
+        result_image_path = structured_response.generated_image_local_path
+        if result_image_path is not None:
+            image = Image.open(result_image_path)
+
+        return f"Generating variant with:\n{instructions}", image, clean_invalid_escapes(structured_response.updated_monster_json)
+
 
     with gr.Blocks(title="Monsterverse Explorer", fill_height=True) as demo:
         gr.Markdown(
@@ -197,6 +438,66 @@ def build_interface(api: MonsterverseAPI | None = None) -> gr.Blocks:
 
                         generate_btn.click(handle_generate_monster, [
                             imgs, selected_id, generation_desc], [generated_image, generated_monster_details])
+
+            with gr.TabItem("Visualize", id=2):
+                with gr.Row():
+                    with gr.Column(scale=3, min_width=360):
+                        gr.Markdown("## Stat Explorer")
+                        stat_plot = gr.Plot(
+                            value=_empty_ability_figure(),
+                            label="Ability scatter",
+                        )
+                        stat_summary = gr.Markdown(
+                            "Select a monster to begin dragging stats."
+                        )
+                        visualize_generate_img = gr.Image(  
+                            label="Generated Monster Image", height=382)
+                    with gr.Column(scale=2, min_width=280):
+                        gr.Markdown(
+                            "## Drag and regenerate\n"
+                            "Move the sliders to push the scatter points; "
+                            "larger moves will be reflected in the generated monster."
+                        )
+                        stat_sliders = []
+                        for stat in ABILITY_ORDER:
+                            stat_sliders.append(
+                                gr.Slider(
+                                    minimum=1,
+                                    maximum=30,
+                                    step=1,
+                                    value=10,
+                                    label=f"{stat} target",
+                                )
+                            )
+                        visualize_generate_btn = gr.Button(
+                            value="Generate variant from stat edits",
+                            variant="primary",
+                        )
+                        visualize_generation_log = gr.Markdown(
+                            "Adjust the sliders, then hit the button to send the changes to Monsterverse."
+                        )
+
+                        visualize_generation_result = gr.JSON(
+                            label="Visual generation response", height=400
+                        )
+
+                selected_monster.change(
+                    _sync_stats_on_selection,
+                    inputs=[selected_monster],
+                    outputs=[*stat_sliders, stat_plot, stat_summary],
+                )
+                for slider in stat_sliders:
+                    slider.change(
+                        _update_stat_visualization,
+                        inputs=[selected_monster, *stat_sliders],
+                        outputs=[stat_plot, stat_summary],
+                    )
+
+                visualize_generate_btn.click(
+                    handle_visualize_generate,
+                    inputs=[selected_monster, selected_id, *stat_sliders],
+                    outputs=[visualize_generation_log, visualize_generate_img, visualize_generation_result],
+                )
 
     return demo
 
