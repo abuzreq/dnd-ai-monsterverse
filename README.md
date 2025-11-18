@@ -58,7 +58,7 @@ uv run scripts/ingest_data.py --file seeds.csv --output data/custom-monsters.jso
 
 If you do not pass any names or file, the script falls back to a curated sample list, which is what was used to build the example dataset in this repository. 
 
-**Note:** to make things easier I am keeping the dataset I downloaded in the repository (found under data/images). But I don't own these images and are using them for learning purposes. If you intend to use them you should search-replace the absolute local paths in the image_url property inside the data/monsters.json file to match your file system. e.g. *[LOCAL_PATH]\\monsterverse\\data\\images\\mezzoloth.jpg* then run the build_embeddings.py script (see next)
+**Note:** to make things easier I am keeping the dataset I downloaded in the repository (found under data/images). But I don't own these images and are using them for learning purposes. If you intend to use them you should search-replace the absolute local paths in the image_url property inside the data/monsters.json file to match your file system. e.g. *[LOCAL_PATH]\\[REPO_NAME]\\data\\images\\mezzoloth.jpg* then run the build_embeddings.py script (see next)
 
 ## Building embeddings
 
