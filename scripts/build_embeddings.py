@@ -14,8 +14,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from monsterverse.data_intelligence.dataset import MonsterDataset
-from monsterverse.data_intelligence.embeddings import (
+from src.processing.dataset import MonsterDataset
+from src.processing.embeddings import (
     MonsterVectorDB,
     build_monster_vector_db,
 )
@@ -35,14 +35,12 @@ def _load_dataset(path: Path | None) -> Sequence:
 def build_embeddings(
     dataset_path: Path | None,
     persist_dir: Path,
-    include_images: bool,
 ) -> MonsterVectorDB:
     monsters = _load_dataset(dataset_path)
     LOGGER.info("Generating embeddings for %d monsters...", len(monsters))
     vector_db = build_monster_vector_db(
         monsters,
         persist_dir=persist_dir,
-        include_images=include_images,
     )
     LOGGER.info("Embeddings persisted to %s", persist_dir)
     return vector_db
@@ -62,23 +60,13 @@ def parse_args() -> argparse.Namespace:
         default=Path("data/chroma_db"),
         help="Directory where the ChromaDB collection will be stored.",
     )
-    parser.add_argument(
-        "--text-model",
-        type=str,
-        default="sentence-transformers/all-MiniLM-L6-v2",
-        help="SentenceTransformer model identifier for text embeddings.",
-    )
-    parser.add_argument(
-        "--clip-model",
-        type=str,
-        default="openai/clip-vit-base-patch32",
-        help="CLIP model identifier for image embeddings.",
-    )
+
     parser.add_argument(
         "--no-images",
         action="store_true",
         help="Disable image embeddings and only index text.",
     )
+    
     parser.add_argument(
         "--query",
         "--query-text",
@@ -116,7 +104,6 @@ def main() -> None:
     vector_db = build_embeddings(
         dataset_path=args.dataset,
         persist_dir=args.persist_dir,
-        include_images=not args.no_images,
     )
     if args.query_text:
         LOGGER.info("Running sample text query: %s", args.query_text)

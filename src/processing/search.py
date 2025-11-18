@@ -33,7 +33,8 @@ class VectorSearch:
         self.dataset = MonsterDataset(storage_path=self.dataset_path)
         self.dataset.load()
         self.vector_db = MonsterVectorDB(persist_dir=self.persist_dir)
-        self._index = {entry.id: entry for entry in self.dataset.list_entries()}
+        self._index = {
+            entry.id: entry for entry in self.dataset.list_entries()}
 
     # ------------------------------------------------------------------ public
     def search_text(self, query: str, top_k: int = 5) -> List[MonsterEntry]:
@@ -181,7 +182,6 @@ class VectorSearch:
 
         return final_results
 
-
     def get_entry(self, monster_id: str) -> Optional[MonsterEntry]:
         """Return a single entry if it exists in the dataset."""
         return self._index.get(monster_id)
@@ -189,7 +189,8 @@ class VectorSearch:
     def refresh_dataset(self) -> None:
         """Reload dataset entries from disk."""
         self.dataset.load()
-        self._index = {entry.id: entry for entry in self.dataset.list_entries()}
+        self._index = {
+            entry.id: entry for entry in self.dataset.list_entries()}
 
     # -------------------------------------------------------------- utilities
     def _entries_from_matches(self, matches: List[Dict]) -> List[MonsterEntry]:

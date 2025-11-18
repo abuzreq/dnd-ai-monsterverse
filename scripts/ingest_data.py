@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from monsterverse.data_intelligence.ingest import IngestOptions, MonsterIngestor
+from src.processing.ingest import IngestOptions, MonsterIngestor
 
 SAMPLE_MONSTERS = ["Mezzoloth", "Nalfeshnee", "Tarrasque", "Aboleth"]
 

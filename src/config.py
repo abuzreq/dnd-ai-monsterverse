@@ -5,8 +5,6 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = PROJECT_ROOT / "data"
-MODELS_DIR = PROJECT_ROOT / "models"
-
 
 @dataclass(frozen=True)
 class AppConfig:
@@ -14,11 +12,10 @@ class AppConfig:
 
     project_name: str = "Monsterverse"
     default_device: str = "cuda"  # TODO: auto-detect CUDA vs CPU
-    embedding_model: str = "openai/clip-vit-large-patch14"
     vector_backend: str = "chromadb"
 
 
 def ensure_directories() -> None:
     """Ensure auxiliary directories exist."""
-    for directory in (DATA_DIR, MODELS_DIR):
+    for directory in (DATA_DIR):
         directory.mkdir(parents=True, exist_ok=True)

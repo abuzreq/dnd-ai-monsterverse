@@ -36,6 +36,7 @@ LOGGER = logging.getLogger("monsterverse.build_embeddings")
 # Helpers
 # -----------------------------------------------------------------------------
 
+
 def build_text_payload(monster: MonsterEntry) -> str:
     description = monster.description or ""
     stats_text = ", ".join(f"{k}: {v}" for k, v in monster.stats.items())
@@ -61,11 +62,15 @@ def build_dense_text_payload(monster: MonsterEntry) -> str:
         stats_summary.append(f"Type: {stats.get('type', 'unknown')}")
         stats_summary.append(f"Size: {stats.get('size', 'unknown')}")
         stats_summary.append(f"Alignment: {stats.get('alignment', 'unknown')}")
-        stats_summary.append(f"Armor Class: {stats.get('armor_class', 'N/A')} ({stats.get('armor_class_detail', '')})")
-        stats_summary.append(f"Hit Points: {stats.get('hit_points', 'N/A')} ({stats.get('hit_points_roll', '')})")
-        stats_summary.append(f"Speed: {stats.get('speed_detail', stats.get('speed', 'N/A'))}")
+        stats_summary.append(
+            f"Armor Class: {stats.get('armor_class', 'N/A')} ({stats.get('armor_class_detail', '')})")
+        stats_summary.append(
+            f"Hit Points: {stats.get('hit_points', 'N/A')} ({stats.get('hit_points_roll', '')})")
+        stats_summary.append(
+            f"Speed: {stats.get('speed_detail', stats.get('speed', 'N/A'))}")
         stats_summary.append(f"Languages: {stats.get('languages', 'unknown')}")
-        stats_summary.append(f"Challenge Rating: {stats.get('challenge', 'N/A')} ({stats.get('challenge_xp', 'XP N/A')} XP)")
+        stats_summary.append(
+            f"Challenge Rating: {stats.get('challenge', 'N/A')} ({stats.get('challenge_xp', 'XP N/A')} XP)")
 
     # --- Ability Scores ---
     abilities = []
@@ -77,10 +82,12 @@ def build_dense_text_payload(monster: MonsterEntry) -> str:
     ability_summary = ", ".join(abilities)
 
     # --- Traits ---
-    traits_summary = "; ".join(f"{t['name']}: {t['desc']}" for t in traits if "name" in t and "desc" in t)
+    traits_summary = "; ".join(
+        f"{t['name']}: {t['desc']}" for t in traits if "name" in t and "desc" in t)
 
     # --- Actions ---
-    actions_summary = "; ".join(f"{a['name']}: {a['desc']}" for a in actions if "name" in a and "desc" in a)
+    actions_summary = "; ".join(
+        f"{a['name']}: {a['desc']}" for a in actions if "name" in a and "desc" in a)
 
     # --- Combine Everything ---
     sections = [
@@ -117,14 +124,15 @@ class MonsterVectorDB:
 
     client: PersistentClient = field(init=False)
     collection: Any = field(init=False)
-        
+
     def __post_init__(self) -> None:
         persist_path = Path(self.persist_dir).resolve()
         persist_path.mkdir(parents=True, exist_ok=True)
 
         # Initialize client and collection with the OpenCLIP embedding fn
         settings = self.client_settings or Settings(anonymized_telemetry=False)
-        self.client = PersistentClient(path=persist_path.as_posix(), settings=settings)
+        self.client = PersistentClient(
+            path=persist_path.as_posix(), settings=settings)
         self.collection = self.client.get_or_create_collection(
             name=self.collection_name,
             metadata={"description": "D&D monster multimodal embeddings"},
@@ -132,44 +140,12 @@ class MonsterVectorDB:
             data_loader=ImageLoader()
         )
 
-    # -------- Ingestion (no manual embeddings) --------
-    # Sources:
-    # https://dev.to/sreeni5018/enhancing-ai-chatbots-with-multimodal-capabilities-using-chromadb-and-openai-clip-1534
-    # https://docs.trychroma.com/docs/embeddings/multimodal
-    def add_entries2(self, monsters: Sequence[MonsterEntry]) -> None:
-        ids: List[str] = []
-        documents: List[str] = []
-        metadatas: List[Dict[str, Any]] = []
-
-        for m in monsters:
-            if not m.image_url:
-                continue
-            path = Path(m.image_url)
-            # We only index images that exist locally as file paths
-            if path.is_file():
-                ids.append(m.id)
-                documents.append(path.as_posix())  # image file path string
-                metadatas.append(
-                    {
-                        "name": m.name,
-                       #"caption": build_dense_text_payload(m),   
-                        "source_url": m.source_url,
-                        "image_path": path.as_posix(),
-                        **{str(k): str(v) for k, v in m.items()}
-                    }
-                )
-        print(metadatas)
-    
-        
-        if ids:
-            self.collection.add(ids=ids, documents=documents, metadatas=metadatas)
-            
     def add_entries(self, monsters: Sequence[MonsterEntry]) -> None:
         ids: List[str] = []
         uris: List[str] = []
         metadatas: List[Dict[str, Any]] = []
         documents: List[str] = []
-        
+
         for m in monsters:
             if not m.image_url:
                 continue
@@ -178,30 +154,29 @@ class MonsterVectorDB:
             if path.is_file():
                 ids.append(m.id)
                 uris.append(path.as_posix())  # image file path string
-                documents.append(build_dense_text_payload(m)) 
+                documents.append(build_dense_text_payload(m))
                 metadatas.append(
                     {
                         "name": m.name,
-                       #"caption": build_dense_text_payload(m),   
                         "source_url": m.source_url,
                         "image_path": path.as_posix(),
-                       # **{str(k): str(v) for k, v in m.items()}
                     }
+                    # TODO could add the monsters stats as metadata to enable precise queries
                 )
         print(metadatas)
 
         if ids:
-            self.collection.add(ids=ids, uris=uris, metadatas=metadatas)     
-            self.collection.add(ids=ids, documents=documents, metadatas=metadatas)  
-
+            self.collection.add(ids=ids, uris=uris, metadatas=metadatas)
+            self.collection.add(
+                ids=ids, documents=documents, metadatas=metadatas)
 
     def monster_to_structured_text(monster: dict) -> str:
         """Convert a monster dict (like from your dataset) into a structured natural-language summary
         that can be embedded for semantic + numeric-aware search."""
-        
+
         name = monster.get("name", "Unknown")
         desc = (monster.get("description") or "").replace("\n", " ").strip()
-        
+
         stats = monster.get("stats", {})
         abilities = monster.get("ability_scores", {})
         traits = monster.get("traits", [])
@@ -253,7 +228,6 @@ class MonsterVectorDB:
         )
 
         return structured
-
 
     # -------- Query (multimodal) --------
 
@@ -320,10 +294,14 @@ class MonsterVectorDB:
         documents_list = results.get("documents", [[]])
 
         # Handle potential nesting (e.g. per-collection)
-        ids = ids_list[0] if ids_list and isinstance(ids_list[0], list) else ids_list
-        distances = distances_list[0] if distances_list and isinstance(distances_list[0], list) else distances_list
-        metadatas = metadatas_list[0] if metadatas_list and isinstance(metadatas_list[0], list) else metadatas_list
-        documents = documents_list[0] if documents_list and isinstance(documents_list[0], list) else documents_list
+        ids = ids_list[0] if ids_list and isinstance(
+            ids_list[0], list) else ids_list
+        distances = distances_list[0] if distances_list and isinstance(
+            distances_list[0], list) else distances_list
+        metadatas = metadatas_list[0] if metadatas_list and isinstance(
+            metadatas_list[0], list) else metadatas_list
+        documents = documents_list[0] if documents_list and isinstance(
+            documents_list[0], list) else documents_list
 
         # Ensure same length
         n = min(len(ids), len(distances), len(metadatas), len(documents))
@@ -355,8 +333,6 @@ class MonsterVectorDB:
             return matches
 
 
-
-
 # -----------------------------------------------------------------------------
 # Build Utility (no manual embeddings)
 # -----------------------------------------------------------------------------
@@ -364,7 +340,6 @@ class MonsterVectorDB:
 def build_monster_vector_db(
     monsters: Sequence[MonsterEntry],
     persist_dir: Path = DATA_DIR / "chroma_db",
-    include_images: bool = True,
 ) -> MonsterVectorDB:
     """Create a multimodal CLIP-backed Chroma collection and ingest data.
 
@@ -374,14 +349,13 @@ def build_monster_vector_db(
     vector_db = MonsterVectorDB(persist_dir=persist_dir)
 
     vector_db.add_entries(monsters)
-    
+
     '''
     # Add text captions/descriptions
     vector_db.add_text_entries(monsters)
 
     # Optionally add images
     if include_images:
-    '''       
+    '''
 
     return vector_db
-    

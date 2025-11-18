@@ -1,28 +1,24 @@
 """Gradio interface for the Monsterverse search experience."""
 
 from __future__ import annotations
-import base64
-import json
-from pathlib import Path
-from typing import Dict
 
-import numpy as np
-import plotly.graph_objects as go
+import json
+import re
+from typing import Any, Dict, Optional
 
 import gradio as gr
+import numpy as np
+import plotly.graph_objects as go
 from PIL import Image
-import requests
-from io import BytesIO
+
 from .api import MonsterGenerationResult, MonsterverseAPI
-from ..data_intelligence.dataset import MonsterEntry
-import re
+from ..processing.dataset import MonsterEntry
 
 # Regex that matches a backslash NOT followed by a valid JSON escape sequence
 
 INVALID_ESCAPE_RE = re.compile(
     r'\\(?!["\\/bfnrtu])'   # Anything like \x where x is NOT a valid escape
 )
-
 
 
 PLACEHOLDER_IMAGE = "https://via.placeholder.com/512x384.png?text=Monsterverse"
@@ -76,7 +72,8 @@ def _extract_ability_scores(monster_json: str) -> Dict[str, int]:
     ability_scores = payload.get("ability_scores") or {}
     if not ability_scores:
         stats = payload.get("stats") or {}
-        ability_scores = stats.get("ability_scores") or stats.get("abilities") or {}
+        ability_scores = stats.get(
+            "ability_scores") or stats.get("abilities") or {}
 
     parsed: Dict[str, int] = {}
     if isinstance(ability_scores, dict):
@@ -232,7 +229,6 @@ def _sync_stats_on_selection(monster_json: str):
     return (*slider_values, figure, summary)
 
 
-
 def _entry_to_gallery_item(entry: MonsterEntry | dict) -> tuple[str, str]:
     """Build a gallery tuple (image, caption) for a monster entry."""
     id = entry.get("id", "unknown_id")
@@ -253,24 +249,92 @@ def _entries_to_gallery(entries: list[MonsterEntry | dict]) -> list[tuple[str, s
     return [_entry_to_gallery_item(entry) for entry in entries]
 
 
+def _open_image_if_exists(path: Optional[str]) -> Optional[Image.Image]:
+    """Open an image path if it exists, returning a detached copy for Gradio."""
+    if not path:
+        return None
+    try:
+        with Image.open(path) as img:
+            return img.copy()
+    except (FileNotFoundError, OSError):
+        return None
+
+
+def _coerce_generation_response(
+    result: Any,
+) -> Dict[str, Optional[str]]:
+    """Normalize API responses into a consistent dict."""
+    structured: Any = None
+    if isinstance(result, MonsterGenerationResult):
+        structured = result
+    elif isinstance(result, dict):
+        structured = result.get("structured_response")
+        if structured is None and isinstance(result.get("raw_response"), dict):
+            structured = result["raw_response"].get("structured_response")
+    if isinstance(structured, MonsterGenerationResult):
+        payload = structured.model_dump()
+    elif isinstance(structured, dict):
+        payload = structured
+    else:
+        payload = {}
+    return {
+        "updated_monster_json": payload.get("updated_monster_json"),
+        "generated_image_local_path": payload.get("generated_image_local_path"),
+        "reasoning": payload.get("reasoning"),
+    }
+
+
+def _normalize_json_payload(json_text: Optional[str]) -> Any:
+    """Return parsed JSON when possible, or an error payload when absent."""
+    if not json_text:
+        return {"error": "Generator did not return monster JSON."}
+    cleaned = clean_invalid_escapes(json_text)
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        return {
+            "error": "Generator returned invalid JSON.",
+            "raw": cleaned,
+        }
+
+
 def build_interface(api: MonsterverseAPI | None = None) -> gr.Blocks:
     api = api or MonsterverseAPI()
 
     def handle_text_search(query: str, top_k: int):
         if not query:
-            return []
+            return (
+                "Enter a description to search for similar monsters.",
+                [],
+                [],
+            )
         gallery_items = _entries_to_gallery(api.query_text(query, top_k=top_k))
-        return "Retrieving similar monsters by description/attributes...", gallery_items, gallery_items
+        return (
+            "Retrieving similar monsters by description/attributes...",
+            gallery_items,
+            gallery_items,
+        )
 
     def handle_image_search(image_bytes: np.ndarray, top_k: int):
         if image_bytes is None:
-            return []
+            return (
+                "Upload an image to search for visual matches.",
+                [],
+                [],
+            )
         gallery_items = _entries_to_gallery(
             api.query_image(image_bytes, top_k=top_k))
         return "Retrieving similar monsters by image...", gallery_items, gallery_items
 
     def handle_question(question: str, image_bytes: np.ndarray, top_k: int):
-        response = api.ask(question, top_k=top_k, image_bytes=image_bytes)
+        try:
+            response = api.ask(question, top_k=top_k, image_bytes=image_bytes)
+        except Exception as exc:  # pragma: no cover - UI safety net
+            return (
+                f"Monsterverse agent failed to answer: {exc}",
+                [],
+                [],
+            )
         context_entries: list[MonsterEntry | dict] = []
         for item in response.get("context", []):
             if isinstance(item, MonsterEntry):
@@ -286,15 +350,12 @@ def build_interface(api: MonsterverseAPI | None = None) -> gr.Blocks:
         return "LLM Reasoning:\n" + response.get("answer", ""), gallery_items, gallery_items
 
     def generate_monster(monster_id: str, user_description: str):
-        print("generate_monster", monster_id, user_description)
-
+        if not monster_id:
+            return {}
         entry = api.search.get_entry(monster_id)
         if entry is None:
-            return [], []
-        response = api.generate_monster_variant(
-            entry, user_description)
-
-        return response
+            return {}
+        return api.generate_monster_variant(entry, user_description)
 
     def handle_visualize_generate(
         monster_json: str,
@@ -307,10 +368,18 @@ def build_interface(api: MonsterverseAPI | None = None) -> gr.Blocks:
         cha_val: int,
     ):
         if not monster_json or not monster_id:
-            return "Select a monster before visualizing stats.", {"error": "monster not selected"}
+            return (
+                "Select a monster before visualizing stats.",
+                None,
+                {"error": "monster not selected"},
+            )
         base_scores = _extract_ability_scores(monster_json)
         if not base_scores:
-            return "Unable to read the selected monster's abilities.", {"error": "missing ability data"}
+            return (
+                "Unable to read the selected monster's abilities.",
+                None,
+                {"error": "missing ability data"},
+            )
         mutated_scores = {
             "STR": str_val,
             "DEX": dex_val,
@@ -321,14 +390,26 @@ def build_interface(api: MonsterverseAPI | None = None) -> gr.Blocks:
         }
         instructions = _compose_stat_instruction(base_scores, mutated_scores)
         result = generate_monster(monster_id, instructions)
-        
-        structured_response: MonsterGenerationResult = result.get("structured_response", {})
-        result_image_path = structured_response.generated_image_local_path
-        if result_image_path is not None:
-            image = Image.open(result_image_path)
+        if not result:
+            return (
+                "Unable to contact the generation agent; please try again.",
+                None,
+                {"error": "no generation response"},
+            )
 
-        return f"Generating variant with:\n{instructions}", image, clean_invalid_escapes(structured_response.updated_monster_json)
+        parsed = _coerce_generation_response(result)
+        image = _open_image_if_exists(parsed.get("generated_image_local_path"))
+        payload = _normalize_json_payload(parsed.get("updated_monster_json"))
+        reasoning_note = (
+            f"\n\nReasoning: {parsed.get('reasoning')}" if parsed.get(
+                "reasoning") else ""
+        )
 
+        return (
+            f"Generating variant with:\n{instructions}{reasoning_note}",
+            image,
+            payload,
+        )
 
     with gr.Blocks(title="Monsterverse Explorer", fill_height=True) as demo:
         gr.Markdown(
@@ -391,17 +472,32 @@ def build_interface(api: MonsterverseAPI | None = None) -> gr.Blocks:
                 )
 
                 def get_select_index(imgs, evt: gr.SelectData):
-                    index = int(evt.index)
-                    monster_caption = imgs[index][1]
-                    monster_id = monster_caption.split(" - ")[0]
-                    entry = api.search.get_entry(monster_id)
-                    monster_json = json.dumps(entry)
-                    return monster_id, evt.value['image']['path'], monster_json, monster_json, evt.value['image']['path']
+                    index = int(
+                        evt.index) if evt and evt.index is not None else 0
+                    monster_caption = ""
+                    if imgs and 0 <= index < len(imgs):
+                        monster_caption = imgs[index][1]
+                    monster_id = monster_caption.split(
+                        " - ")[0] if monster_caption else ""
+                    entry = api.search.get_entry(
+                        monster_id) if monster_id else None
+                    monster_json = json.dumps(entry) if entry else "{}"
+                    image_path = None
+                    if isinstance(evt.value, dict):
+                        image_data = evt.value.get("image") or {}
+                        image_path = image_data.get("path")
+                    return (
+                        monster_id,
+                        image_path,
+                        entry or {},
+                        monster_json,
+                        image_path,
+                    )
 
                 gallery.select(get_select_index, [imgs], [
                     selected_id, selected_path, monster_details, selected_monster, selected_monster_image])
 
-            with gr.TabItem("Generate", id=1):
+            with gr.TabItem("Generate (Prompt)", id=1):
                 with gr.Row():
                     with gr.Column(scale=1):
                         gr.Markdown("## Selected Monster")
@@ -424,22 +520,28 @@ def build_interface(api: MonsterverseAPI | None = None) -> gr.Blocks:
                             label="New Monster Details", height=400)
                         generate_switch_btn = gr.Button("Add to Collection")
 
-                        def handle_generate_monster(imgs, monster_id, generation_desc_text):
-                            # print("handle_generate_monster", monster_id, image_path, generation_desc_text)
+                        def handle_generate_monster(_, monster_id, generation_desc_text):
                             result = generate_monster(
                                 monster_id, generation_desc_text)
-                            structured_response: MonsterGenerationResult = result.get(
-                                "structured_response", {})
-                            result_image_path = structured_response.generated_image_local_path
-                            if result_image_path is not None:
-                                image = Image.open(result_image_path)
-                            
-                            return image, clean_invalid_escapes(structured_response.updated_monster_json)
+                            if not result:
+                                return None, {"error": "Select a monster and provide instructions."}
+                            parsed = _coerce_generation_response(result)
+                            image = _open_image_if_exists(
+                                parsed.get("generated_image_local_path"))
+                            payload = _normalize_json_payload(
+                                parsed.get("updated_monster_json"))
+                            if parsed.get("reasoning"):
+                                payload = {
+                                    "reasoning": parsed["reasoning"],
+                                    "monster": payload,
+                                }
+
+                            return image, payload
 
                         generate_btn.click(handle_generate_monster, [
                             imgs, selected_id, generation_desc], [generated_image, generated_monster_details])
 
-            with gr.TabItem("Visualize", id=2):
+            with gr.TabItem("Generate (Stats)", id=2):
                 with gr.Row():
                     with gr.Column(scale=3, min_width=360):
                         gr.Markdown("## Stat Explorer")
@@ -450,7 +552,7 @@ def build_interface(api: MonsterverseAPI | None = None) -> gr.Blocks:
                         stat_summary = gr.Markdown(
                             "Select a monster to begin dragging stats."
                         )
-                        visualize_generate_img = gr.Image(  
+                        visualize_generate_img = gr.Image(
                             label="Generated Monster Image", height=382)
                     with gr.Column(scale=2, min_width=280):
                         gr.Markdown(
@@ -496,17 +598,22 @@ def build_interface(api: MonsterverseAPI | None = None) -> gr.Blocks:
                 visualize_generate_btn.click(
                     handle_visualize_generate,
                     inputs=[selected_monster, selected_id, *stat_sliders],
-                    outputs=[visualize_generation_log, visualize_generate_img, visualize_generation_result],
+                    outputs=[visualize_generation_log,
+                             visualize_generate_img, visualize_generation_result],
                 )
 
     return demo
 
-def clean_invalid_escapes(json_text: str) -> str:
+
+def clean_invalid_escapes(json_text: Optional[str]) -> str:
     """
     Replace invalid escape sequences in a JSON string
     by doubling the backslash.
     """
+    if not isinstance(json_text, str):
+        return ""
     return INVALID_ESCAPE_RE.sub(r'\\\\', json_text)
+
 
 def launch(api: MonsterverseAPI | None = None, **kwargs: object) -> None:
     """Launch the Gradio Blocks app."""

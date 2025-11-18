@@ -44,7 +44,8 @@ class MonsterIngestor:
                 if not self.options.continue_on_error:
                     raise
                 continue
-            entry.metadata.setdefault("ingestion_time", datetime.utcnow().isoformat() + "Z")
+            entry.metadata.setdefault(
+                "ingestion_time", datetime.utcnow().isoformat() + "Z")
             entry.metadata.setdefault("ingested_input", name)
             self.dataset.add_entry(entry)
             ingested.append(entry)

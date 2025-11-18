@@ -72,7 +72,8 @@ class MonsterDataset:
         if ability_scores is None:
             ability_scores = payload.get("abilities", {})
         metadata = payload.get("metadata", {}) or {}
-        ability_modifiers = payload.get("ability_modifiers") or metadata.get("ability_modifiers", {})
+        ability_modifiers = payload.get(
+            "ability_modifiers") or metadata.get("ability_modifiers", {})
 
         return MonsterEntry(
             id=payload["id"],

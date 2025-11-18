@@ -170,7 +170,6 @@ It must support:
   "metadata": {
     "created_at": "2025-11-11T10:30:00Z",
     "source": "aidedd.org",
-    "embedding_model": "openai/clip-vit-large-patch14",
     "revision": 1
   }
 }
